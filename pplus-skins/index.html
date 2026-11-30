@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P+ Skins</title>
+<meta name="description" content="Custom Project+ skins: see them all and download the pack.">
+<style>
+:root{--bg:#101218;--card:#1a1d26;--line:#2a2f3c;--text:#eef0f5;--dim:#9aa1b2;--acc:#ffcc3d;--acc2:#3dc6ff}
+*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:28px 16px 8px;max-width:1100px;margin:0 auto}
+h1{margin:0;font-size:clamp(28px,6vw,44px);letter-spacing:-.5px}h1 span{color:var(--acc)}
+.sub{color:var(--dim);margin:6px 0 16px}
+.dl{display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.btn{display:inline-block;background:var(--acc);color:#1a1400;font-weight:700;text-decoration:none;padding:11px 18px;border-radius:10px}
+.btn:active{transform:translateY(1px)}.how{color:var(--dim);font-size:14px;flex:1 1 260px}.how b{color:var(--text)}
+.bar{max-width:1100px;margin:16px auto 0;padding:0 16px;display:flex;gap:8px;flex-wrap:wrap}
+.chip{background:var(--card);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:6px 12px;font-size:14px;cursor:pointer}
+.chip.on{background:var(--acc2);border-color:var(--acc2);color:#00202c;font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px}
+.sk{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;text-align:left;color:inherit;font:inherit;padding:0;transition:transform .12s,border-color .12s}
+.sk:hover{transform:translateY(-2px);border-color:var(--acc)}
+.sk .pic{aspect-ratio:4/5;background:radial-gradient(circle at 50% 35%,#323a52,#151821);display:flex;align-items:flex-end;justify-content:center}
+.sk img{width:100%;height:100%;object-fit:contain}
+.sk .t{padding:10px 12px 12px}.sk .n{font-weight:700}.sk .f{color:var(--dim);font-size:13px}
+dialog{border:0;padding:0;background:transparent;max-width:min(760px,100vw - 24px);width:100%;color:var(--text)}
+dialog::backdrop{background:rgba(5,6,10,.82)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;position:relative}
+.x{position:absolute;top:8px;right:10px;background:none;border:0;color:var(--dim);font-size:30px;cursor:pointer;line-height:1}
+.box h2{margin:0 36px 2px 0}.box .f{color:var(--dim);margin-bottom:12px}
+.pics{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.pics figure{margin:0;background:radial-gradient(circle at 50% 35%,#323a52,#151821);border-radius:12px;padding:8px;flex:1 1 200px;text-align:center}
+.pics figure.small{flex:0 1 120px}.pics img{max-width:100%;max-height:60vh}
+.pics figcaption{color:var(--dim);font-size:12px;margin-top:4px}
+footer{max-width:1100px;margin:8px auto 32px;padding:0 16px;color:var(--dim);font-size:13px}
+</style></head><body>
+<header>
+<h1><span>P+</span> Skins</h1>
+<div class="sub">12 custom costumes for Project+. Tap a skin to see it bigger.</div>
+<div class="dl"><a class="btn" href="https://drive.usercontent.google.com/download?id=12mVTLP1Cq75NDOoc7s0E1JRd-buZTpwH&amp;export=download&amp;confirm=t">Download all skins</a>
+<div class="how"><b>Windows:</b> unzip it and double-click <b>Install P+ skins</b>. It goes into Brawl Online and Subframe, whichever you have. Each skin replaces the costume named under it. <b>Everyone in an online match needs the same pack</b>, or the match desyncs. Run it again to take the skins out.</div></div>
+</header>
+<div class="bar" id="bar"></div>
+<main id="grid"></main>
+<footer>Pack release 2 &middot; updated November 30, 2026</footer>
+<dialog id="dlg"><div class="box"><button class="x" aria-label="Close" onclick="dlg.close()">&times;</button><h2 id="dn"></h2><div class="f" id="df"></div><div class="pics" id="dp"></div></div></dialog>
+<script>
+const S=[{"id": "godzilla_bowser", "name": "Godzilla Bowser", "fighter": "Bowser", "costume": "blue costume (10th)", "version": 2, "pics": {"menu": "godzilla_bowser_menu_a44a71a087.png", "stock": "godzilla_bowser_stock_1a6d1be7e4.png", "portrait": "godzilla_bowser_portrait_d025b7524f.png"}}, {"id": "amuro_fox", "name": "Amuro Fox", "fighter": "Fox", "costume": "14th costume", "version": 2, "pics": {"menu": "amuro_fox_menu_cc131e33f1.png", "stock": "amuro_fox_stock_3d30857baf.png", "portrait": "amuro_fox_portrait_fc16358706.png"}}, {"id": "gundam_fox", "name": "Gundam Fox", "fighter": "Fox", "costume": "last costume (15th)", "version": 2, "pics": {"menu": "gundam_fox_menu_633aa52539.png", "stock": "gundam_fox_stock_a314035c07.png", "portrait": "gundam_fox_portrait_3b9e95156c.png"}}, {"id": "dom_ganon", "name": "DOM Trooper Ganon", "fighter": "Ganon", "costume": "last costume (18th)", "version": 2, "pics": {"menu": "dom_ganon_menu_ac6d030fb7.png", "stock": "dom_ganon_stock_7c883b8713.png", "portrait": "dom_ganon_portrait_c6158860ed.png"}}, {"id": "conductor_lucas", "name": "Conductor Lucas", "fighter": "Lucas", "costume": "last costume", "version": 2, "pics": {"menu": "conductor_lucas_menu_2c5cdece33.png", "stock": "conductor_lucas_stock_a2d747b242.png"}}, {"id": "frog_lucas", "name": "Frog Lucas", "fighter": "Lucas", "costume": "16th costume", "version": 2, "pics": {"menu": "frog_lucas_menu_22759249cc.png", "stock": "frog_lucas_stock_ba4500192f.png", "portrait": "frog_lucas_portrait_d60b54a94c.png"}}, {"id": "piplup_lucas", "name": "Piplup Lucas", "fighter": "Lucas", "costume": "17th costume", "version": 2, "pics": {"menu": "piplup_lucas_menu_163938ffa3.png", "stock": "piplup_lucas_stock_b1b1c46e6a.png", "portrait": "piplup_lucas_portrait_558149174d.png"}}, {"id": "frog_ness", "name": "Frog Ness", "fighter": "Ness", "costume": "black and yellow costume (3rd)", "version": 1, "pics": {"menu": "frog_ness_menu_2302bf3ca8.png", "stock": "frog_ness_stock_6f71b66d71.png", "portrait": "frog_ness_portrait_1837844446.png"}}, {"id": "pig_ness", "name": "Pig Ness", "fighter": "Ness", "costume": "red flannel pajamas (12th)", "version": 2, "pics": {"menu": "pig_ness_menu_2b941046ea.png", "stock": "pig_ness_stock_83985de151.png", "portrait": "pig_ness_portrait_e47d94d2ee.png"}}, {"id": "zaku_rob", "name": "Zaku R.O.B.", "fighter": "R.O.B.", "costume": "first costume", "version": 1, "pics": {"menu": "zaku_rob_menu_366dbd478d.png"}}, {"id": "gundam_wolf", "name": "Gundam Wolf", "fighter": "Wolf", "costume": "last costume (18th), no axe", "version": 2, "pics": {"menu": "gundam_wolf_menu_2ce42ae98e.png", "stock": "gundam_wolf_stock_e8cfbe9fb4.png", "portrait": "gundam_wolf_portrait_4fc24cd697.png"}}, {"id": "kat_zss", "name": "Kat (Halo Reach)", "fighter": "Zero Suit Samus", "costume": "white top + white sweatpants costume (9th)", "version": 2, "pics": {"menu": "kat_zss_menu_73016b30bc.png", "stock": "kat_zss_stock_894682264f.png", "portrait": "kat_zss_portrait_91a66e7537.png"}}];const grid=document.getElementById('grid'),bar=document.getElementById('bar'),dlg=document.getElementById('dlg');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let pick='All';
+function chips(){const f=['All',...new Set(S.map(s=>s.fighter))];bar.innerHTML=f.map(x=>`<button class="chip${x===pick?' on':''}">${esc(x)}</button>`).join('');
+ [...bar.children].forEach((b,i)=>b.onclick=()=>{pick=f[i];chips();draw()});}
+function draw(){grid.innerHTML='';S.filter(s=>pick==='All'||s.fighter===pick).forEach(s=>{const b=document.createElement('button');b.className='sk';
+ const p=s.pics.shot||s.pics.menu||s.pics.portrait;
+ b.innerHTML=`<div class="pic">${p?`<img loading="lazy" src="img/${p}" alt="${esc(s.name)}">`:''}</div><div class="t"><div class="n">${esc(s.name)}</div><div class="f">${esc(s.fighter)} &middot; ${esc(s.costume)}</div></div>`;
+ b.onclick=()=>open1(s);grid.appendChild(b);});}
+function open1(s){document.getElementById('dn').textContent=s.name;
+ document.getElementById('df').textContent=`Replaces ${s.fighter}'s ${s.costume} · version ${s.version}`;
+ const L=[['shot','In game',''],['menu','Character select',''],['portrait','Battle portrait','small'],['stock','Stock icon','small']];
+ document.getElementById('dp').innerHTML=L.filter(l=>s.pics[l[0]]).map(l=>`<figure class="${l[2]}"><img src="img/${s.pics[l[0]]}" alt="${esc(s.name)} ${l[1]}"><figcaption>${l[1]}</figcaption></figure>`).join('');
+ dlg.showModal();}
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
+chips();draw();
+</script></body></html>
