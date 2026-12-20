@@ -25,7 +25,7 @@ namespace STS2_DamageCharts;
 public static partial class DamageChartsMod
 {
     private const string ConfigFileName = "STS2_DamageCharts.conf";
-    private const string BuildTag = "2026-09-26-details";  // stamped at init so logs identify the loaded DLL
+    private const string BuildTag = "2026-12-20-v0.3.2";  // stamped at init so logs identify the loaded DLL
 
     // Per-slot bar colors: each player's character color (like WoW class colors), set at combat start.
     private static Color[] Palette = UiTheme.Players;
@@ -1142,7 +1142,42 @@ public static partial class DamageChartsMod
         _pending.Clear(); _pendingFrame.Clear(); _supportTags.Clear();
         UnsubscribeAll();
         EnsureViews();
+        HookCombatEndEvent();
         GD.Print($"[STS2 Damage] combat start ({_players.Count} player(s))");
+    }
+
+    // 12-20: a fight that is won during the ENEMY turn (Doom at end of turn, Poison, thorns...) ends inside one
+    // frame: IsInProgress flips false before the per-frame poll ever sees every enemy dead, so _combatResolved
+    // stayed false and the Fight Summary / post-fight meter never showed (Joseph's logs: 8 of 20 wins on 12-20).
+    // The game's own CombatEnded event only fires for a real win or loss (never for Save & Quit / F5 reload),
+    // so it is the reliable signal; it can arrive after OnCombatEnd (EndCombatInternal awaits the save first).
+    private static CombatManager? _hookedCm;
+    private static void HookCombatEndEvent()
+    {
+        try
+        {
+            var cm = CombatManager.Instance;
+            if (cm == null || ReferenceEquals(cm, _hookedCm)) return;
+            if (_hookedCm != null) _hookedCm.CombatEnded -= OnGameCombatEnded;
+            cm.CombatEnded += OnGameCombatEnded;
+            _hookedCm = cm;
+        }
+        catch (Exception ex) { GD.PrintErr($"[STS2 Damage] combat-end event hook failed: {ex.Message}"); }
+    }
+
+    private static void OnGameCombatEnded(MegaCrit.Sts2.Core.Rooms.CombatRoom _)
+    {
+        try
+        {
+            if (_combatResolved) return;
+            _combatResolved = true;
+            if (_combatLast) return; // still inside the fight: the normal per-frame path handles it from here
+            // OnCombatEnd already ran and treated the fight as abandoned: show what a win/loss shows.
+            _summaryActive = _summaryOnEnd && _tracker.HasData();
+            _postFight = _tracker.HasData();
+            GD.Print($"[STS2 Damage] combat resolved by game event (summary={_summaryActive})");
+        }
+        catch (Exception ex) { GD.PrintErr($"[STS2 Damage] combat-end event error: {ex.Message}"); }
     }
 
     private static void OnCombatEnd()
@@ -1529,6 +1564,7 @@ public static partial class DamageChartsMod
     private static void SafeTeardown()
     {
         try { UnsubscribeAll(); } catch { }
+        try { if (_hookedCm != null) _hookedCm.CombatEnded -= OnGameCombatEnded; _hookedCm = null; } catch { }
         try { _bars?.Dispose(); } catch { }
         try { _detail?.Dispose(); } catch { }
         try { _tooltip?.Dispose(); } catch { }

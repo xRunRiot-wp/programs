@@ -36,19 +36,30 @@ public static class UnifiedSavePathMod
         ok += Patch(harmony, AccessTools.DeclaredPropertyGetter(t, "IsRunningModded"), nameof(IsModdedPrefix));
         try { UserDataPathProvider.IsRunningModded = false; } catch { }
 
-        Console.WriteLine($"{Tag} initialized: {ok} patch(es) applied, saves use the normal profile folders");
+        Say($"{Tag} initialized: {ok} patch(es) applied, saves use the normal profile folders");
+    }
+
+    // 12-20: Console.WriteLine never reaches the game's godot.log, so nobody could see whether it loaded.
+    // The game's own logger writes there; Console stays for the offline test (no game running).
+    static void Say(string s)
+    {
+        Console.WriteLine(s);
+        // only inside the game: outside it the logger's static setup crashes the process (offline test)
+        string exe = System.IO.Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "");
+        if (exe.StartsWith("SlayTheSpire2", StringComparison.OrdinalIgnoreCase))
+            try { MegaCrit.Sts2.Core.Logging.Log.Info(s); } catch { }
     }
 
     static int Patch(Harmony h, MethodBase? target, string prefix)
     {
-        if (target == null) { Console.WriteLine($"{Tag} skipped {prefix}: method not in this game version"); return 0; }
+        if (target == null) { Say($"{Tag} skipped {prefix}: method not in this game version"); return 0; }
         try
         {
             h.Patch(target, prefix: new HarmonyMethod(typeof(UnifiedSavePathMod).GetMethod(prefix,
                 BindingFlags.Static | BindingFlags.NonPublic)));
             return 1;
         }
-        catch (Exception e) { Console.WriteLine($"{Tag} couldn't patch {target.Name}: {e.Message}"); return 0; }
+        catch (Exception e) { Say($"{Tag} couldn't patch {target.Name}: {e.Message}"); return 0; }
     }
 
     static bool AccountDirPrefix(ref string __result) { __result = ""; return false; }
