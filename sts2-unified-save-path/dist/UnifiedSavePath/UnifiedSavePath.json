@@ -1,0 +1,10 @@
+{
+  "id": "UnifiedSavePath",
+  "name": "Unified Save Path",
+  "author": "JiesiLuo (original); fixed for the current game by Joseph",
+  "description": "Modded play uses your normal (unmodded) save, so all your progress, unlocks and runs are shared between modded and vanilla play. 1.0.1: fixed for game v0.115+, where the original failed to load.",
+  "version": "1.0.1",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}
