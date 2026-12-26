@@ -87,7 +87,8 @@ internal sealed class EnemyStatus
     public int Poison;          // poison stacks
     public int PoisonNextTurn;  // damage the poison will deal at its next tick (game's own calculation)
     public int Doom;            // doom stacks
-    public bool Doomed;         // HP <= Doom → dies to Doom at end of its turn
+    public bool PoisonKills;    // the next Poison tick(s) take all its HP
+    public bool Doomed;         // dies to Doom at the end of its turn (its HP after the Poison tick <= Doom, like the game's own HP bar)
 }
 
 // Everything the HUD needs about Doom/Poison and enemy debuffs, rebuilt a few times per second.
@@ -173,20 +174,46 @@ internal static class DotReader
                         else if (p is DoomPower)
                         {
                             st.Doom = p.Amount;
-                            st.Doomed = e.CurrentHp <= p.Amount;
                         }
                     }
                     catch { }
                 }
+                st.PoisonNextTurn = Math.Min(st.PoisonNextTurn, st.Hp); // never more than it has left
+                st.PoisonKills = st.Poison > 0 && st.PoisonNextTurn >= st.Hp;
+                st.Doomed = st.Doom > 0 && !st.PoisonKills && st.Hp - st.PoisonNextTurn <= st.Doom;
                 hud.Enemies.Add(st);
                 hud.PoisonOnEnemies += st.Poison;
-                hud.PoisonNextTurn += Math.Min(st.PoisonNextTurn, st.Hp);
+                hud.PoisonNextTurn += st.PoisonNextTurn;
                 hud.DoomOnEnemies += st.Doom;
                 if (st.Doomed) hud.DoomedCount++;
                 hud.DebuffCount += st.Debuffs.Count;
             }
             catch { }
         }
+    }
+
+    // Whole percentages of a list that add up to exactly 100 (largest remainders get the leftover points).
+    public static int[] Pcts(long[] parts)
+    {
+        var res = new int[parts.Length];
+        long whole = 0;
+        foreach (var p in parts) whole += Math.Max(0, p);
+        if (whole <= 0) return res;
+        var rem = new double[parts.Length];
+        int left = 100;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            double x = 100.0 * Math.Max(0, parts[i]) / whole;
+            res[i] = (int)Math.Floor(x); rem[i] = x - res[i]; left -= res[i];
+        }
+        while (left-- > 0)
+        {
+            int best = -1;
+            for (int i = 0; i < rem.Length; i++) if (parts[i] > 0 && (best < 0 || rem[i] > rem[best] + 1e-12)) best = i;
+            if (best < 0) break;
+            res[best]++; rem[best] = -1;
+        }
+        return res;
     }
 
     public static int Pct(long part, long whole) => whole > 0 ? (int)Math.Round(100.0 * part / whole) : 0;

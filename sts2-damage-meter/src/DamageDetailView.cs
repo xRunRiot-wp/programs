@@ -668,7 +668,7 @@ internal sealed class DamageDetailView
               $"{d.DoomKills} kill{(d.DoomKills == 1 ? "" : "s")} by Doom",
               hud != null ? $"Now: {hud.DoomOnEnemies} stacks · {hud.DoomedCount} doomed" : null);
 
-        if (hud == null || hud.Enemies.Count == 0 || y + rowH > bottom) return;
+        if (hud == null || hud.Enemies.Count == 0 || y + rowH + subH > bottom) return;
         var eh = Next(ref cur, 14, UiTheme.Gold);
         eh.Text = $"ENEMY DEBUFFS   {hud.DebuffCount}";
         eh.SetPosition(new Vector2(x, y));

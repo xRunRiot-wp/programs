@@ -26,7 +26,8 @@ internal sealed class MeterRow
     public string? Icon;
     public MeterTip? Tip;
     public bool Sub;      // indented detail row (e.g. per-enemy poison under the Poison row)
-    public bool Pinned;   // always kept on screen (Poison / Doom in Damage Done)
+    public bool Pinned;   // always kept on screen (Poison / Doom in Damage Done and DPS)
+    public int Rank;      // place in the full list (rows can be moved up to stay visible)
     public Color? NameColor; // player rows: gold, like the game's player panel
     public List<(double Value, Color Color)>? Segs; // stacked parts of the bar (e.g. direct / Poison / Doom)
 }
@@ -91,8 +92,12 @@ internal static class MeterRows
                 strip = $"Total {Fmt(ps.DealtTotal)}  ·  {Rate(ps.DealtTotal / (double)turns)} per turn  ·  {turns} turn{(turns == 1 ? "" : "s")}";
                 if (snap.PlayerCount > 1)
                 {
-                    long all = 0;
-                    foreach (var p in snap.PerPlayer) all += p.DealtTotal;
+                    var shares = DotReader.Pcts(Array.ConvertAll(snap.PerPlayer, p => p.DealtTotal));
+                    long partyPoison = 0, partyDoom = 0;
+                    foreach (var p in snap.PerPlayer) { partyPoison += p.Dots.PoisonTotal; partyDoom += p.Dots.DoomTotal; }
+                    // Whose damage the strip shows, and what the lime / violet parts of the bars add up to.
+                    if (partyPoison + partyDoom > 0)
+                        strip = $"You {Fmt(ps.DealtTotal)} ({Rate(ps.DealtTotal / (double)turns)}/turn)  ·  Party: {DotReader.PoisonName} {Fmt(partyPoison)}, {DotReader.DoomName} {Fmt(partyDoom)}";
                     for (int s = 0; s < snap.PlayerCount; s++)
                     {
                         var p = snap.PerPlayer[s];
@@ -109,7 +114,7 @@ internal static class MeterRows
                                 (p.Dots.DoomTotal, DotReader.DoomColor),
                             },
                             Value = perTurn ? pt : p.DealtTotal,
-                            Right = perTurn ? $"{Rate(pt)}/turn ({Fmt(p.DealtTotal)})" : $"{Fmt(p.DealtTotal)} ({Rate(pt)}, {DotReader.Pct(p.DealtTotal, all)}%)",
+                            Right = perTurn ? $"{Rate(pt)}/turn ({Fmt(p.DealtTotal)})" : $"{Fmt(p.DealtTotal)} ({Rate(pt)}, {shares[s]}%)",
                             Color = inp.Palette[Math.Min(s, inp.Palette.Length - 1)],
                             Tip = PlayerTip(snap.Labels.Length > s ? snap.Labels[s] : $"P{s + 1}", p, turns),
                         });
@@ -120,8 +125,11 @@ internal static class MeterRows
                     var dealtList = new List<SourceEntry>(ps.Dealt);
                     if (!dealtList.Exists(x => x.Name == DotReader.PoisonName)) dealtList.Add(new SourceEntry(DotReader.PoisonName, 0, DotReader.PoisonIcon));
                     if (!dealtList.Exists(x => x.Name == DotReader.DoomName)) dealtList.Add(new SourceEntry(DotReader.DoomName, 0, DotReader.DoomIcon));
+                    var pcts = DotReader.Pcts(dealtList.ConvertAll(x => x.Total).ToArray());
+                    int di = 0;
                     foreach (var e in dealtList)
                     {
+                        int pct = pcts[di++];
                         var kind = DotReader.KindOf(e.Name);
                         double pt = e.Total / (double)turns;
                         rows.Add(new MeterRow
@@ -129,7 +137,7 @@ internal static class MeterRows
                             Name = e.Name,
                             Icon = e.Icon ?? DotReader.IconOf(kind),
                             Value = perTurn ? pt : e.Total,
-                            Right = perTurn ? $"{Rate(pt)}/turn ({Fmt(e.Total)})" : $"{Fmt(e.Total)} ({Rate(pt)}, {DotReader.Pct(e.Total, ps.DealtTotal)}%)",
+                            Right = perTurn ? $"{Rate(pt)}/turn ({Fmt(e.Total)})" : $"{Fmt(e.Total)} ({Rate(pt)}, {pct}%)",
                             Color = DotReader.ColorOf(kind, me),
                             Pinned = kind != DotKind.None,
                             Tip = SourceTip(e, ps.DealtTotal, turns, kind, ps.Dots, inp.Hud),
@@ -257,42 +265,47 @@ internal static class MeterRows
 
             case MeterMode.DoomPoison:
             {
-                var d = ps.Dots;
                 var hud = inp.InCombat ? inp.Hud : null;
-                strip = $"Doom + Poison {Fmt(d.Total)}  ·  {DotReader.Pct(d.Total, ps.DealtTotal)}% of your damage this {scope}";
+                // Co-op: the whole party's Poison and Doom, then who did it. (It used to show only your own, so it
+                // stayed at 0 while a friend poisoned and doomed everything.)
+                bool party = snap.PlayerCount > 1;
+                var d = ps.Dots; long dealt = ps.DealtTotal;
+                if (party)
+                {
+                    d = new DotTotals(); dealt = 0;
+                    foreach (var p in snap.PerPlayer) { d.Add(p.Dots); dealt += p.DealtTotal; }
+                }
+                string whose = party ? "the party's" : "your";
+                strip = $"{DotReader.PoisonName} + {DotReader.DoomName} {Fmt(d.Total)}  ·  {DotReader.Pct(d.Total, dealt)}% of {whose} damage this {scope}";
                 rows.Add(new MeterRow
                 {
                     Name = DotReader.PoisonName, Icon = DotReader.PoisonIcon, Color = DotReader.PoisonColor, Pinned = true,
                     Value = d.PoisonTotal,
-                    Right = $"{Fmt(d.PoisonTotal)} ({Rate(d.PoisonTotal / (double)turns)}, {DotReader.Pct(d.PoisonTotal, ps.DealtTotal)}%)",
-                    Tip = PoisonTip(d, ps.DealtTotal, turns, hud),
+                    Right = $"{Fmt(d.PoisonTotal)} ({Rate(d.PoisonTotal / (double)turns)}/turn, {DotReader.Pct(d.PoisonTotal, dealt)}%)",
+                    Tip = PoisonTip(d, dealt, turns, hud, party),
                 });
-                if (hud != null)
-                    foreach (var en in hud.Enemies)
-                        if (en.Poison > 0)
-                            rows.Add(new MeterRow
-                            {
-                                Sub = true, Name = en.Name, Color = DotReader.PoisonColor, Value = en.PoisonNextTurn,
-                                Right = $"{en.Poison} stacks → {en.PoisonNextTurn} next",
-                                Tip = EnemyTip(en),
-                            });
+                if (party) AddParty(rows, inp, DotKind.Poison, d.PoisonTotal, turns);
                 rows.Add(new MeterRow
                 {
                     Name = DotReader.DoomName, Icon = DotReader.DoomIcon, Color = DotReader.DoomColor, Pinned = true,
                     Value = d.DoomTotal,
-                    Right = $"{Fmt(d.DoomTotal)} ({d.DoomKills} kill{(d.DoomKills == 1 ? "" : "s")}, {DotReader.Pct(d.DoomTotal, ps.DealtTotal)}%)",
-                    Tip = DoomTip(d, ps.DealtTotal, hud),
+                    Right = $"{Fmt(d.DoomTotal)} ({d.DoomKills} kill{(d.DoomKills == 1 ? "" : "s")}, {DotReader.Pct(d.DoomTotal, dealt)}%)",
+                    Tip = DoomTip(d, dealt, hud, party),
                 });
+                if (party) AddParty(rows, inp, DotKind.Doom, d.DoomTotal, turns);
+                // One line per enemy: what is on it and what happens at the end of this turn (Poison ticks first,
+                // then Doom checks the HP that is left).
                 if (hud != null)
                     foreach (var en in hud.Enemies)
-                        if (en.Doom > 0)
+                        if (en.Poison > 0 || en.Doom > 0)
                             rows.Add(new MeterRow
                             {
-                                Sub = true, Name = en.Name, Color = DotReader.DoomColor, Value = en.Doom,
-                                Right = en.Doomed ? $"{en.Doom} vs {en.Hp} HP  DOOMED" : $"{en.Doom} vs {en.Hp} HP",
+                                Sub = true, Name = en.Name, Color = en.Doom > 0 ? DotReader.DoomColor : DotReader.PoisonColor,
+                                Value = d.Total > 0 ? 0 : en.PoisonNextTurn + en.Doom,
+                                Right = EnemyLine(en),
                                 Tip = EnemyTip(en),
                             });
-                return rows; // fixed order (Poison block, then Doom block) — not sorted by value
+                return rows; // fixed order, not sorted by value
             }
 
             default: // Debuffs
@@ -323,6 +336,38 @@ internal static class MeterRows
         return rows;
     }
 
+    private static void AddParty(List<MeterRow> rows, MeterInput inp, DotKind kind, long total, int turns)
+    {
+        var snap = inp.Snap;
+        var vals = Array.ConvertAll(snap.PerPlayer, p => kind == DotKind.Poison ? p.Dots.PoisonTotal : p.Dots.DoomTotal);
+        var pcts = DotReader.Pcts(vals);
+        var order = new List<int>();
+        for (int s = 0; s < vals.Length; s++) if (vals[s] > 0) order.Add(s);
+        order.Sort((a, b) => vals[b] != vals[a] ? vals[b].CompareTo(vals[a]) : a.CompareTo(b));
+        foreach (int s in order)
+        {
+            var p = snap.PerPlayer[s];
+            string nm = s < snap.Labels.Length ? snap.Labels[s] : $"P{s + 1}";
+            rows.Add(new MeterRow
+            {
+                Sub = true, Name = nm, NameColor = UiTheme.Gold, Icon = s < snap.PlayerIcons.Length ? snap.PlayerIcons[s] : null,
+                Color = DotReader.ColorOf(kind, UiTheme.Cream), Value = vals[s],
+                Right = kind == DotKind.Poison ? $"{Fmt(vals[s])} ({Rate(vals[s] / (double)turns)}/turn, {pcts[s]}%)"
+                                               : $"{Fmt(vals[s])} ({p.Dots.DoomKills} kill{(p.Dots.DoomKills == 1 ? "" : "s")}, {pcts[s]}%)",
+                Tip = PlayerTip(nm, p, turns),
+            });
+        }
+    }
+
+    private static string EnemyLine(EnemyStatus en)
+    {
+        var parts = new List<string>();
+        if (en.Poison > 0) parts.Add($"{DotReader.PoisonName} {en.Poison}");
+        if (en.Doom > 0) parts.Add($"{DotReader.DoomName} {en.Doom}");
+        string s = string.Join(" + ", parts) + $" vs {en.Hp} HP";
+        return en.PoisonKills || en.Doomed ? s + "  DIES" : s;
+    }
+
     private static string Short(string s) => s.Length <= 5 ? s : s[..4] + ".";
 
     private static MeterTip PlayerTip(string name, PlayerSources p, int turns)
@@ -336,7 +381,10 @@ internal static class MeterRows
             t.Add(e.Name, $"{Fmt(e.Total)} ({DotReader.Pct(e.Total, p.DealtTotal)}%)", DotReader.ColorOf(k, UiTheme.Cream), e.Icon ?? DotReader.IconOf(k));
         }
         t.Add("Per turn", Rate(p.DealtTotal / (double)turns), UiTheme.Gold);
-        if (p.Dots.HasData) t.Add("Doom + Poison", $"{Fmt(p.Dots.Total)} ({DotReader.Pct(p.Dots.Total, p.DealtTotal)}%)", DotReader.PoisonColor);
+        if (p.Dots.PoisonTotal > 0)
+            t.Add($"{DotReader.PoisonName}: {p.Dots.PoisonTicks} tick{(p.Dots.PoisonTicks == 1 ? "" : "s")}", $"{Fmt(p.Dots.PoisonTotal)} ({DotReader.Pct(p.Dots.PoisonTotal, p.DealtTotal)}%)", DotReader.PoisonColor);
+        if (p.Dots.DoomTotal > 0)
+            t.Add($"{DotReader.DoomName}: {p.Dots.DoomKills} kill{(p.Dots.DoomKills == 1 ? "" : "s")}", $"{Fmt(p.Dots.DoomTotal)} ({DotReader.Pct(p.Dots.DoomTotal, p.DealtTotal)}%)", DotReader.DoomColor);
         return t;
     }
 
@@ -403,11 +451,11 @@ internal static class MeterRows
         return t;
     }
 
-    private static MeterTip PoisonTip(DotTotals d, long dealt, int turns, DotHud? hud)
+    private static MeterTip PoisonTip(DotTotals d, long dealt, int turns, DotHud? hud, bool party = false)
     {
         var t = new MeterTip { Title = DotReader.PoisonName, TitleColor = DotReader.PoisonColor };
         t.Add("Poison damage", Fmt(d.PoisonTotal), DotReader.PoisonColor, DotReader.PoisonIcon);
-        t.Add("% of your damage", $"{DotReader.Pct(d.PoisonTotal, dealt)}%");
+        t.Add(party ? "% of the party's damage" : "% of your damage", $"{DotReader.Pct(d.PoisonTotal, dealt)}%");
         t.Add("Ticks", d.PoisonTicks.ToString());
         t.Add("Average tick", d.PoisonTicks > 0 ? Rate(d.PoisonTotal / (double)d.PoisonTicks) : "0");
         t.Add("Biggest tick", d.PoisonMaxTick.ToString());
@@ -421,16 +469,16 @@ internal static class MeterRows
         return t;
     }
 
-    private static MeterTip DoomTip(DotTotals d, long dealt, DotHud? hud)
+    private static MeterTip DoomTip(DotTotals d, long dealt, DotHud? hud, bool party = false)
     {
         var t = new MeterTip { Title = DotReader.DoomName, TitleColor = DotReader.DoomColor };
         t.Add("HP executed by Doom", Fmt(d.DoomTotal), DotReader.DoomColor, DotReader.DoomIcon);
-        t.Add("% of your damage", $"{DotReader.Pct(d.DoomTotal, dealt)}%");
+        t.Add(party ? "% of the party's damage" : "% of your damage", $"{DotReader.Pct(d.DoomTotal, dealt)}%");
         t.Add("Kills", d.DoomKills.ToString());
         if (hud != null)
         {
             t.Add("On enemies now", $"{hud.DoomOnEnemies} stacks", DotReader.DoomColor);
-            t.Add("Doomed now", $"{hud.DoomedCount} (die at end of turn)", DotReader.DoomColor);
+            t.Add("Doomed now", $"{hud.DoomedCount} (die at the end of their turn)", DotReader.DoomColor);
         }
         return t;
     }
@@ -445,7 +493,8 @@ internal static class MeterRows
             t.Add(d.Name, d.Amount.ToString(), DotReader.ColorOf(k, UiTheme.Cream), d.Icon);
         }
         if (en.Poison > 0) t.Add("Poison next tick", en.PoisonNextTurn.ToString(), DotReader.PoisonColor);
-        if (en.Doom > 0) t.Add(en.Doomed ? "DOOMED — dies at end of turn" : $"Doom needs HP ≤ {en.Doom}", "", DotReader.DoomColor);
+        if (en.PoisonKills) t.Add("Dies to Poison this turn", "", DotReader.PoisonColor);
+        else if (en.Doom > 0) t.Add(en.Doomed ? "DOOMED: dies at the end of its turn" : $"Doom kills at {en.Doom} HP or less", "", DotReader.DoomColor);
         return t;
     }
 }
@@ -463,6 +512,7 @@ internal sealed class MeterView
     private readonly Control _hit;          // Stop filter under the window: blocks click-through, receives the wheel
     private readonly ColorRect _bg, _titleBg, _titleLine;
     private readonly Control _barLayer;
+    private readonly Control _iconLayer;
     private readonly List<ColorRect> _rects = new();
     private readonly List<Label> _labels = new();
     private readonly List<TextureRect> _icons = new();
@@ -510,6 +560,8 @@ internal sealed class MeterView
         _container.AddChild(_titleLine);
         _barLayer = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
         _container.AddChild(_barLayer);
+        _iconLayer = new Control { MouseFilter = Control.MouseFilterEnum.Ignore }; // above every bar, or later bars cover icons
+        _container.AddChild(_iconLayer);
         _tip = new MeterTooltip(root);
         if (savedPosFrac.HasValue) { _posFrac = savedPosFrac.Value; _posFracInit = true; }
     }
@@ -626,12 +678,22 @@ internal sealed class MeterView
             var rows = MeterRows.Build(Mode, inp, out string strip);
             int maxRows = Math.Max(3, MaxRows);
             // Keep pinned rows (Poison / Doom) visible even when they'd rank below the fold.
-            if (Mode == MeterMode.DamageDone && rows.Count > maxRows)
+            int place = 0;
+            foreach (var r in rows) if (!r.Sub) r.Rank = ++place;
+            if ((Mode == MeterMode.DamageDone || Mode == MeterMode.PerTurn) && rows.Count > maxRows)
             {
                 var head = rows.GetRange(0, maxRows);
                 var missing = rows.FindAll(r => r.Pinned && !head.Contains(r));
-                for (int i = 0; i < missing.Count && i < head.Count; i++) head[head.Count - 1 - i] = missing[i];
-                if (missing.Count > 0) { head.Sort((a, b) => b.Value.CompareTo(a.Value)); rows = head; }
+                if (missing.Count > 0)
+                {
+                    int at = head.Count - 1;
+                    foreach (var m in missing) { while (at >= 0 && head[at].Pinned) at--; if (at < 0) break; head[at--] = m; }
+                    // The rows that made room come right after: still there when scrolling, with their real place.
+                    var rest = rows.FindAll(r => !head.Contains(r));
+                    head.Sort((a, b) => a.Rank.CompareTo(b.Rank));
+                    head.AddRange(rest);
+                    rows = head;
+                }
             }
             int shown = Math.Min(maxRows, Math.Max(1, rows.Count));
             _scroll = Math.Clamp(_scroll, 0, Math.Max(0, rows.Count - shown));
@@ -663,7 +725,7 @@ internal sealed class MeterView
             _prevRect = new Rect2(0, 0, 22f * sc, _titleH);
             var title = NextLabel(ref lc, fTitle, UiTheme.Cream); title.Text = MeterRows.ModeName(Mode);
             title.SetPosition(new Vector2(ax + 18f * sc, 2f * sc));
-            float titleW = MeterRows.ModeName(Mode).Length * fTitle * 0.55f;
+            float titleW = title.GetMinimumSize().X; // measured, so the arrow never sits on the name
             var next = NextLabel(ref lc, fTitle, UiTheme.Gold); next.Text = "▶"; next.SetPosition(new Vector2(ax + 24f * sc + titleW, 2f * sc));
             _nextRect = new Rect2(ax + 20f * sc + titleW, 0, 24f * sc, _titleH);
 
@@ -694,8 +756,6 @@ internal sealed class MeterView
             if (top <= 0) foreach (var r in rows) if (r.Value > top) top = r.Value;
             if (top <= 0) top = 1;
 
-            int rank = 0;
-            for (int i = 0; i < rows.Count; i++) if (!rows[i].Sub && i < _scroll) rank++;
             for (int i = _scroll; i < rows.Count && i < _scroll + shown; i++)
             {
                 var r = rows[i];
@@ -742,7 +802,7 @@ internal sealed class MeterView
                 float tx = bx + 4f * sc;
                 if (!r.Sub)
                 {
-                    rank++;
+                    int rank = r.Rank;
                     var rk = NextLabel(ref lc, fRow, UiTheme.Cream); rk.Text = $"{rank}."; rk.SetPosition(new Vector2(tx, y + 1f * sc));
                     tx += (rank >= 10 ? 24f : 17f) * sc;
                 }
@@ -823,7 +883,7 @@ internal sealed class MeterView
         else
         {
             t = new TextureRect { MouseFilter = Control.MouseFilterEnum.Ignore, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered };
-            _barLayer.AddChild(t); _icons.Add(t);
+            _iconLayer.AddChild(t); _icons.Add(t);
         }
         t.Visible = true; cur++;
         return t;

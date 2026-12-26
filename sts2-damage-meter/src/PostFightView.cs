@@ -22,6 +22,7 @@ internal sealed class PostFightView
     private readonly Control _c;
     private readonly ColorRect _bg, _titleBg, _titleLine;
     private readonly Control _barLayer;
+    private readonly Control _iconLayer;
     private readonly List<ColorRect> _rects = new();
     private readonly List<Label> _labels = new();
     private readonly List<TextureRect> _icons = new();
@@ -57,6 +58,8 @@ internal sealed class PostFightView
         _c.AddChild(_titleLine);
         _barLayer = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
         _c.AddChild(_barLayer);
+        _iconLayer = new Control { MouseFilter = Control.MouseFilterEnum.Ignore }; // above every bar, or later bars cover icons
+        _c.AddChild(_iconLayer);
         _tip = new MeterTooltip(root);
         if (savedPosFrac.HasValue) { _posFrac = savedPosFrac.Value; _posFracInit = true; }
     }
@@ -258,6 +261,7 @@ internal sealed class PostFightView
         int shown = Math.Min(entries.Count, maxRows);
         int fR = F(13, sc);
         float bw = _w - pad * 2, bh = rowH - 2f * sc;
+        var pcts = DotReader.Pcts(entries.ConvertAll(x => x.Total).ToArray());
         for (int i = 0; i < shown; i++)
         {
             var e = entries[i];
@@ -273,7 +277,7 @@ internal sealed class PostFightView
             var rk = L(ref lc, fR, UiTheme.Cream); rk.Text = $"{i + 1}."; rk.SetPosition(new Vector2(tx, y)); tx += 17f * sc;
             string? icon = e.Icon ?? DotReader.IconOf(kind);
             if (icon != null && Tex(icon) is { } t) { var im = I(ref ic); im.Texture = t; im.SetPosition(new Vector2(tx, y + 0.5f * sc)); im.SetSize(new Vector2(bh - 1f, bh - 1f)); tx += bh + 2f * sc; }
-            string right = $"{MeterRows.Fmt(e.Total)} ({DotReader.Pct(e.Total, total)}%)";
+            string right = $"{MeterRows.Fmt(e.Total)} ({pcts[i]}%)";
             var rl = L(ref lc, fR, UiTheme.Cream); rl.Text = right; rl.HorizontalAlignment = HorizontalAlignment.Right;
             rl.SetPosition(new Vector2(pad, y)); rl.SetSize(new Vector2(bw - 4f * sc, bh));
             int maxC = Math.Max(4, (int)((bw - (tx - pad) - right.Length * fR * 0.52f - 8f * sc) / (fR * 0.52f)));
@@ -319,7 +323,7 @@ internal sealed class PostFightView
         else
         {
             t = new TextureRect { MouseFilter = Control.MouseFilterEnum.Ignore, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered };
-            _barLayer.AddChild(t); _icons.Add(t);
+            _iconLayer.AddChild(t); _icons.Add(t);
         }
         t.Visible = true; cur++;
         return t;

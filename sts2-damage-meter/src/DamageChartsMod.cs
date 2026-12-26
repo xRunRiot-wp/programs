@@ -25,7 +25,7 @@ namespace STS2_DamageCharts;
 public static partial class DamageChartsMod
 {
     private const string ConfigFileName = "STS2_DamageCharts.conf";
-    private const string BuildTag = "2026-12-20-v0.3.2";  // stamped at init so logs identify the loaded DLL
+    private const string BuildTag = "2026-12-26-v0.3.3";  // stamped at init so logs identify the loaded DLL
 
     // Per-slot bar colors: each player's character color (like WoW class colors), set at combat start.
     private static Color[] Palette = UiTheme.Players;
@@ -43,11 +43,17 @@ public static partial class DamageChartsMod
     private static readonly Dictionary<Creature, Action<int, int>> _subs = new();
     private static readonly Dictionary<Creature, Action<int, int>> _blockSubs = new();
     private static readonly Dictionary<Creature, (string Label, Creature? Dealer, string? Icon, DotKind Dot)> _pending = new();
-    // Frame each _pending entry was written. A hit's HP loss lands within a few frames of its Damage call
-    // (or Doom kill); anything later isn't from that hit. Without this, a stale "Anger" tag once turned a
-    // scripted ~1e9-HP despawn into 1,000,000,000 Anger damage.
-    private static readonly Dictionary<Creature, long> _pendingFrame = new();
-    private const int PendingFreshFrames = 300; // ~5 s at 60 fps: covers the hooks awaited mid-Damage
+    // When each _pending entry was written (real time). A hit's HP loss lands moments after its Damage call;
+    // anything later isn't from that hit. Without this, a stale "Anger" tag once turned a scripted ~1e9-HP
+    // despawn into 1,000,000,000 Anger damage. Real time, not frames: 300 frames is 5 s at 60 fps but only
+    // about one second on a fast PC.
+    private static readonly Dictionary<Creature, ulong> _pendingAt = new();
+    private const ulong PendingFreshMs = 5000;
+    // Enemies being executed by Doom right now. Kept apart from _pending: the game waits up to 1.5 s (longer
+    // with several doomed enemies, one after another) before the HP drops, and another hit may land meanwhile.
+    private sealed class DoomTag { public string Label = "Doom"; public string? Icon; public List<(int Slot, double Part)> Shares = new(); public ulong At; }
+    private static readonly Dictionary<Creature, DoomTag> _doomTags = new();
+    private const ulong DoomFreshMs = 60000;
     private const int MaxSaneHit = 100_000;    // no real single hit is this big; placeholder HP pools are
 
     // Debuff-value credits riding on the current hit to a creature (see SupportKind). Frac × each part of
@@ -55,17 +61,91 @@ public static partial class DamageChartsMod
     private sealed class SupportTag { public int Slot; public SupportKind Kind; public double Frac; public double Abs; }
     private static readonly Dictionary<Creature, List<SupportTag>> _supportTags = new();
 
-    private static int ApplierSlot(MegaCrit.Sts2.Core.Models.PowerModel p)
+    private static int SlotOfCreature(Creature? a)
     {
         try
         {
-            var a = p.Applier;
             if (a == null) return -1;
             if (a.IsPlayer) return SlotOf(a.Player);
             if (a.IsPet) return SlotOf(a.PetOwner);
         }
         catch { }
         return -1;
+    }
+
+    // Who really owns the stacks of a power on an enemy, as parts adding up to 1. PowerModel.Applier only
+    // remembers the FIRST player, so with two players stacking Poison or Doom on one enemy all of it went to
+    // that one. The game's combat history has every application with its amount and player: replay it, letting
+    // stacks that tick away shrink everyone's part evenly. Empty = nobody known.
+    private static List<(int Slot, double Part)> OwnerShares(PowerModel? p)
+    {
+        var res = new List<(int, double)>();
+        if (p == null) return res;
+        try
+        {
+            int sign = p.Amount < 0 ? -1 : 1;
+            var parts = new Dictionary<int, double>(); // -1 = nobody (enemy, event)
+            double sum = 0;
+            foreach (var h in CombatManager.Instance.History.Entries)
+            {
+                if (h is not MegaCrit.Sts2.Core.Combat.History.Entries.PowerReceivedEntry e || !ReferenceEquals(e.Power, p)) continue;
+                double a = (double)e.Amount * sign;
+                if (a > 0)
+                {
+                    int s = SlotOfCreature(e.Applier);
+                    parts[s] = (parts.TryGetValue(s, out var cur) ? cur : 0) + a;
+                    sum += a;
+                }
+                else if (a < 0 && sum > 0)
+                {
+                    double k = Math.Max(0, sum + a) / sum;
+                    foreach (var key in new List<int>(parts.Keys)) parts[key] *= k;
+                    sum *= k;
+                }
+            }
+            double owned = 0;
+            foreach (var kv in parts) if (kv.Key >= 0) owned += kv.Value;
+            if (owned > 1e-9)
+            {
+                foreach (var kv in parts) if (kv.Key >= 0 && kv.Value > 1e-9) res.Add((kv.Key, kv.Value / owned));
+                res.Sort((x, y) => x.Item1.CompareTo(y.Item1));
+                return res;
+            }
+        }
+        catch { res.Clear(); }
+        int one = SlotOfCreature(p.Applier);
+        if (one >= 0) res.Add((one, 1.0));
+        return res;
+    }
+
+    // Split a whole amount over the owners so the parts add up exactly; what rounding leaves over is carried to
+    // the enemy's next tick, so many small ticks don't drift towards one player.
+    private static readonly Dictionary<(Creature, DotKind, int), double> _splitCarry = new();
+    private static List<(int Slot, int Amount)> SplitDamage(Creature c, DotKind kind, int amount, List<(int Slot, double Part)> shares)
+    {
+        var res = new List<(int, int)>();
+        if (shares.Count == 1) { res.Add((shares[0].Slot, amount)); return res; }
+        var want = new double[shares.Count]; var got = new int[shares.Count];
+        int left = amount;
+        for (int i = 0; i < shares.Count; i++)
+        {
+            _splitCarry.TryGetValue((c, kind, shares[i].Slot), out var carry);
+            want[i] = shares[i].Part * amount + carry;
+            got[i] = Math.Clamp((int)Math.Floor(want[i] + 1e-9), 0, left);
+            left -= got[i];
+        }
+        while (left > 0)
+        {
+            int best = 0;
+            for (int i = 1; i < want.Length; i++) if (want[i] - got[i] > want[best] - got[best] + 1e-9) best = i;
+            got[best]++; left--;
+        }
+        for (int i = 0; i < got.Length; i++)
+        {
+            _splitCarry[(c, kind, shares[i].Slot)] = Math.Clamp(want[i] - got[i], -1, 1);
+            if (got[i] > 0) res.Add((shares[i].Slot, got[i]));
+        }
+        return res;
     }
 
     private static void TagSupport(Creature t, decimal amount, MegaCrit.Sts2.Core.ValueProps.ValueProp props, Creature? dealer, CardModel? cardSource)
@@ -81,8 +161,8 @@ public static partial class DamageChartsMod
                 if (v != null)
                 {
                     decimal m = v.ModifyDamageMultiplicative(t, amount, props, dealer, cardSource, null);
-                    int s = ApplierSlot(v);
-                    if (m > 1m && s >= 0) tags.Add(new SupportTag { Slot = s, Kind = SupportKind.Vulnerable, Frac = 1.0 - 1.0 / (double)m });
+                    if (m > 1m) foreach (var (s, part) in OwnerShares(v))
+                        tags.Add(new SupportTag { Slot = s, Kind = SupportKind.Vulnerable, Frac = part * (1.0 - 1.0 / (double)m) });
                 }
             }
             else if (dealer != null && dealer.IsMonster)
@@ -93,19 +173,19 @@ public static partial class DamageChartsMod
                 if (w != null)
                 {
                     decimal m = w.ModifyDamageMultiplicative(t, amount, props, dealer, cardSource, null);
-                    int s = ApplierSlot(w);
                     if (m > 0m && m < 1m)
                     {
                         mW = (double)m;
-                        if (s >= 0) tags.Add(new SupportTag { Slot = s, Kind = SupportKind.Weak, Frac = 1.0 / (double)m - 1.0 });
+                        foreach (var (s, part) in OwnerShares(w))
+                            tags.Add(new SupportTag { Slot = s, Kind = SupportKind.Weak, Frac = part * (1.0 / (double)m - 1.0) });
                     }
                 }
                 var st = dealer.GetPower<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>();
                 if (st != null && st.Amount < 0)
                 {
                     decimal add = st.ModifyDamageAdditive(t, amount, props, dealer, cardSource, null);
-                    int s = ApplierSlot(st);
-                    if (add < 0m && s >= 0) tags.Add(new SupportTag { Slot = s, Kind = SupportKind.StrengthDown, Abs = (double)(-add) * mW });
+                    if (add < 0m) foreach (var (s, part) in OwnerShares(st))
+                        tags.Add(new SupportTag { Slot = s, Kind = SupportKind.StrengthDown, Abs = part * (double)(-add) * mW });
                 }
             }
             if (tags.Count > 0) _supportTags[t] = tags;
@@ -128,13 +208,13 @@ public static partial class DamageChartsMod
     private static void SetPending(Creature c, (string Label, Creature? Dealer, string? Icon, DotKind Dot) p)
     {
         _pending[c] = p;
-        _pendingFrame[c] = _frame;
+        _pendingAt[c] = Time.GetTicksMsec();
     }
 
     private static bool PendingFresh(Creature c)
-        => _pending.ContainsKey(c) && _pendingFrame.TryGetValue(c, out long f) && _frame - f <= PendingFreshFrames;
+        => _pending.ContainsKey(c) && _pendingAt.TryGetValue(c, out ulong at) && Time.GetTicksMsec() - at <= PendingFreshMs;
 
-    private static void ConsumePending(Creature c) { _pending.Remove(c); _pendingFrame.Remove(c); _supportTags.Remove(c); }
+    private static void ConsumePending(Creature c) { _pending.Remove(c); _pendingAt.Remove(c); _supportTags.Remove(c); }
     // Set by a power's hook just before it deals damage; consumed by the next non-card hit. Only valid
     // for ~1 frame (a damaging hook stamps-and-deals synchronously) so a stale stamp from a passive
     // relic hook can't mislabel a later unrelated hit (e.g. a potion).
@@ -572,12 +652,26 @@ public static partial class DamageChartsMod
         {
             var m = AccessTools.Method(typeof(Creature), "DamageBlockInternal");
             if (m == null) { GD.Print("[STS2 Damage] block hook not resolved"); return; }
-            var post = new HarmonyMethod(typeof(DamageChartsMod).GetMethod(nameof(BlockedPostfix), BindingFlags.NonPublic | BindingFlags.Static));
+            _blockHasDryRun = Array.Exists(m.GetParameters(), p => p.Name == "dryRun" && p.ParameterType == typeof(bool));
+            var post = new HarmonyMethod(typeof(DamageChartsMod).GetMethod(_blockHasDryRun ? nameof(BlockedDryRunPostfix) : nameof(BlockedPostfix), BindingFlags.NonPublic | BindingFlags.Static));
             new Harmony("com.sts2damagecharts.block").Patch(m, postfix: post);
             GD.Print("[STS2 Damage] block hook applied");
         }
         catch (Exception ex) { GD.PrintErr($"[STS2 Damage] block hook skipped: {ex.GetType().Name}: {ex.Message}"); }
     }
+
+    private static bool _blockHasDryRun; // v0.115+: the game also calls this only to PREVIEW a hit
+    private static void BlockedDryRunPostfix(Creature __instance, decimal amount, bool dryRun, decimal __result)
+    {
+        // Every hit is previewed twice before it lands, and card/intent previews use it too. Counting those
+        // made each hit into block count three times and shrank everyone else's share (Poison/Doom included).
+        if (dryRun) { if (_pending.ContainsKey(__instance)) _previewAmount[__instance] = amount; return; }
+        // The real call only names the blocked part; the size of the whole hit is what the preview just before it
+        // was asked about. Needed to tell a fully blocked hit from one that also takes HP.
+        if (_previewAmount.Remove(__instance, out var whole) && whole > amount) amount = whole;
+        BlockedPostfix(__instance, amount, __result);
+    }
+    private static readonly Dictionary<Creature, decimal> _previewAmount = new();
 
     private static void BlockedPostfix(Creature __instance, decimal amount, decimal __result)
     {
@@ -588,7 +682,7 @@ public static partial class DamageChartsMod
             {
                 int slot = SlotOf(__instance.Player);
                 if (slot >= 0) _tracker.AddBlocked(slot, (int)__result);
-                if (PendingFresh(__instance)) ApplySupport(__instance, (int)__result);
+                if (PendingFresh(__instance)) { ApplySupport(__instance, (int)__result); if (__result >= amount) ConsumePending(__instance); }
                 return;
             }
             // Enemy block soaked part of a player's hit: that still counts as damage done (Joseph:
@@ -605,6 +699,8 @@ public static partial class DamageChartsMod
             _tracker.AddDealt(round, dslot, blocked, src, pend.Icon, countHit: fullyBlocked);
             ApplySupport(__instance, blocked);
             _tracker.AddLog(round, $"{src} → {TextHelper.SafeGetText(() => __instance.Monster!.Title) ?? "Enemy"}  {blocked} (blocked)", false);
+            // Fully blocked = this hit is over. Its tag must not stay behind and claim the enemy's next HP loss.
+            if (fullyBlocked) ConsumePending(__instance);
         }
         catch { }
     }
@@ -686,11 +782,21 @@ public static partial class DamageChartsMod
 
     // Owner of a non-card source: the applier for a power on the target, or the single player holding
     // that relic. Null (→ local player) when it can't be told apart.
-    private static Creature? SourceOwner(Creature target, Type srcType)
+    private static Creature? SourceOwner(Creature target, Type srcType, decimal amount)
     {
         try
         {
-            if (typeof(PowerModel).IsAssignableFrom(srcType)) return PowerApplier(target, srcType);
+            if (typeof(PowerModel).IsAssignableFrom(srcType))
+            {
+                if (PowerApplier(target, srcType) is { } ap) return ap;
+                // A power sitting on a PLAYER that hurts enemies without naming a dealer (Haunt...): it belongs to
+                // the player who has it, not to whoever is looking. Two players with it: the one whose amount fits.
+                Creature? any = null; int n = 0;
+                foreach (var pl in _players)
+                    foreach (var p in pl.Creature.Powers)
+                        if (p.GetType() == srcType) { if (p.Amount == (int)amount) return pl.Creature; any = pl.Creature; n++; }
+                return n == 1 ? any : null;
+            }
             if (typeof(RelicModel).IsAssignableFrom(srcType))
             {
                 Creature? found = null;
@@ -808,7 +914,12 @@ public static partial class DamageChartsMod
             if (creatures == null) return;
             var doom = Describe(typeof(MegaCrit.Sts2.Core.Models.Powers.DoomPower));
             foreach (var c in creatures)
-                if (c != null) SetPending(c, (doom.Label, PowerApplier(c, typeof(MegaCrit.Sts2.Core.Models.Powers.DoomPower)), doom.Icon ?? _doomIcon, DotKind.Doom));
+            {
+                if (c == null || c.IsDead) continue;
+                ConsumePending(c); // any earlier hit is over
+                _doomTags[c] = new DoomTag { Label = doom.Label, Icon = doom.Icon ?? _doomIcon, At = Time.GetTicksMsec(),
+                    Shares = OwnerShares(c.GetPower<MegaCrit.Sts2.Core.Models.Powers.DoomPower>()) };
+            }
         }
         catch { }
     }
@@ -837,6 +948,7 @@ public static partial class DamageChartsMod
         try
         {
             if (targets == null) return;
+            if (dealer != null && dealer.IsDead) return; // the game drops this hit too
             string label;
             string? icon = null;
             DotKind dot = DotKind.None;
@@ -868,7 +980,7 @@ public static partial class DamageChartsMod
             else label = "Status"; // unattributed non-card damage
             foreach (var t in targets)
             {
-                if (t == null) continue;
+                if (t == null || t.IsDead) continue;
                 var tl = label; var ti = icon; var td = dot;
                 // Belt-and-braces Poison check: dealer-less, card-less hit equal to the target's poison stacks.
                 if (td == DotKind.None && cardSource == null && dealer == null && label == "Status")
@@ -889,7 +1001,7 @@ public static partial class DamageChartsMod
                 var owner = dealer;
                 if (owner == null && !t.IsPlayer)
                     owner = td == DotKind.Poison ? PowerApplier(t, typeof(MegaCrit.Sts2.Core.Models.Powers.PoisonPower))
-                          : srcType != null ? SourceOwner(t, srcType) : null;
+                          : srcType != null ? SourceOwner(t, srcType, amount) : null;
                 SetPending(t, (tl, owner, ti, td));
                 TagSupport(t, amount, props, dealer, cardSource);
             }
@@ -1072,7 +1184,7 @@ public static partial class DamageChartsMod
 
     private static void HandleHotkey()
     {
-        // Typing in a text box (the in-game Claude chat, the dev console) must not toggle the breakdown.
+        // Typing in a text box (a chat box, the dev console) must not toggle the breakdown.
         try
         {
             var focus = ((SceneTree)Engine.GetMainLoop()).Root.GuiGetFocusOwner();
@@ -1139,7 +1251,7 @@ public static partial class DamageChartsMod
         _localSlot = localSlot;
         _tracker.Reset(_players.Count, labels, localSlot, icons);
         Palette = colors;
-        _pending.Clear(); _pendingFrame.Clear(); _supportTags.Clear();
+        _pending.Clear(); _pendingAt.Clear(); _supportTags.Clear(); _doomTags.Clear(); _splitCarry.Clear(); _previewAmount.Clear();
         UnsubscribeAll();
         EnsureViews();
         HookCombatEndEvent();
@@ -1183,7 +1295,7 @@ public static partial class DamageChartsMod
     private static void OnCombatEnd()
     {
         UnsubscribeAll();
-        _pending.Clear(); _pendingFrame.Clear(); _supportTags.Clear();
+        _pending.Clear(); _pendingAt.Clear(); _supportTags.Clear(); _doomTags.Clear(); _splitCarry.Clear(); _previewAmount.Clear();
         _bars?.Hide();
         _tooltip?.Hide();
         _meter?.Hide();
@@ -1410,6 +1522,13 @@ public static partial class DamageChartsMod
             }
 
             _pending.TryGetValue(creature, out var pend);
+            // Doom execution: takes all remaining HP at once, unless a hit that started later is the one landing.
+            DoomTag? doomTag = null;
+            if (newHp <= 0 && _doomTags.Remove(creature, out var dt) && !PendingFresh(creature) && Time.GetTicksMsec() - dt.At <= DoomFreshMs)
+            {
+                doomTag = dt;
+                pend = (dt.Label, null, dt.Icon, DotKind.Doom);
+            }
 
             if (lost > MaxSaneHit) return; // placeholder-HP resets, not damage
 
@@ -1417,7 +1536,8 @@ public static partial class DamageChartsMod
             {
                 int slot = SlotOf(creature.Player);
                 if (slot < 0) return;
-                if (PendingFresh(creature)) { ApplySupport(creature, lost); ConsumePending(creature); } else pend = default;
+                if (doomTag != null) { }
+                else if (PendingFresh(creature)) { ApplySupport(creature, lost); ConsumePending(creature); } else pend = default;
                 string attacker = (pend.Dealer != null && pend.Dealer.IsMonster)
                     ? (TextHelper.SafeGetText(() => pend.Dealer!.Monster!.Title) ?? "Enemy")
                     : (pend.Label ?? ConsumeActive().Label ?? "Unknown");
@@ -1430,19 +1550,37 @@ public static partial class DamageChartsMod
             // Enemy lost HP -> damage dealt by a player (or their pet/summon, e.g. Necrobinder's Osty).
             // Only HP loss from a real hit counts: a Damage call or Doom kill tagged this enemy moments ago.
             // HP that vanishes any other way (scripted despawns, phase changes, placeholder HP) isn't damage.
-            if (!PendingFresh(creature))
+            if (doomTag != null) { }
+            else if (!PendingFresh(creature))
             {
                 var act = ConsumeActive(); // opt-in source_hooks path (relics/orbs stamped this frame)
                 if (act.Label == null) return;
                 pend = (act.Label, null, act.Icon, DotKind.None);
             }
             else { ApplySupport(creature, lost); ConsumePending(creature); }
-            int dslot = DealtSlot(pend.Dealer); // pet → its owner; dealer-less → applier/owner or you
-            if (dslot < 0) return;              // genuine enemy-on-enemy, not player damage
             string src = pend.Label ?? "Status"; string? icon = pend.Icon;
+            string enemyName = TextHelper.SafeGetText(() => creature.Monster!.Title) ?? "Enemy";
+            if (pend.Dot != DotKind.None)
+            {
+                // Poison ticks and Doom kills belong to everyone who stacked them, in proportion.
+                var shares = doomTag?.Shares ?? OwnerShares(creature.GetPower<MegaCrit.Sts2.Core.Models.Powers.PoisonPower>());
+                if (shares.Count == 0) { int me = DealtSlot(pend.Dealer); if (me < 0) return; shares.Add((me, 1.0)); }
+                var split = SplitDamage(creature, pend.Dot, lost, shares);
+                int killer = -1, most = 0;
+                foreach (var (s, a) in split) if (a > most) { most = a; killer = s; }
+                foreach (var (s, a) in split)
+                {
+                    _tracker.AddDealt(round, s, a, src, icon);
+                    _tracker.AddDot(s, pend.Dot, a, newHp <= 0 && s == killer); // one kill, to the biggest part
+                    string who = split.Count > 1 && s < _players.Count ? $" ({MaybeName(_players[s].Creature)})" : "";
+                    _tracker.AddLog(round, $"{src}{who} → {enemyName}  {a}", false);
+                }
+                return;
+            }
+            int dslot = DealtSlot(pend.Dealer); // pet → its owner; dealer-less → owner or you
+            if (dslot < 0) return;              // genuine enemy-on-enemy, not player damage
             _tracker.AddDealt(round, dslot, lost, src, icon);
-            if (pend.Dot != DotKind.None) _tracker.AddDot(dslot, pend.Dot, lost, newHp <= 0);
-            _tracker.AddLog(round, $"{src} → {TextHelper.SafeGetText(() => creature.Monster!.Title) ?? "Enemy"}  {lost}", false);
+            _tracker.AddLog(round, $"{src} → {enemyName}  {lost}", false);
         }
         catch { /* overlay must never break combat */ }
     }

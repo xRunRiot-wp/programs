@@ -15,7 +15,10 @@ namespace STS2_DamageCharts;
 
 // Headless test hook (no keyboard/mouse needed): drop a dc_cmd.txt next to the DLL, one command per
 // line. The file is consumed; results go to dc_out.txt and the Godot log. Harmless when the file is absent.
-//   newrun <CHARACTER>     start a throwaway single-player run (not saved), e.g. newrun SILENT
+//   newrun <CHAR> [CHAR..]  start a throwaway run (not saved); several characters = fake co-op on this machine
+//   apply / buff / hit / hp set up and deal test damage as a given player (see each case)
+//   truth [reset]          HP + block the enemies really lost, to compare with the meter
+//   rows <mode> [run]      the meter's rows as text;  log = the damage log
 //   con <console command>  run a dev-console command, e.g. con fight <ENCOUNTER>, con power POISON_POWER 12 1
 //   endturn                end the local player's turn (lets Poison tick / Doom execute)
 //   mode <MeterMode>       DamageDone | PerTurn | Taken | DoomPoison | Debuffs
@@ -28,6 +31,10 @@ namespace STS2_DamageCharts;
 public static partial class DamageChartsMod
 {
     private static DevConsole? _devConsole;
+    private static long _truthHp;
+    private static int _extraFrames; private static bool _extraHooked;
+    private static bool _truthPause;
+    private static readonly System.Collections.Generic.List<string> _truthLog = new();
 
     private static void PollDebugCommands()
     {
@@ -62,9 +69,124 @@ public static partial class DamageChartsMod
         {
             case "newrun":
             {
-                // v0.113 changed StartNewSingleplayerRun to take a lobby-generated Player; start runs from
-                // the character select screen instead (or the dev console via "con").
-                return "newrun not available on this game version; start a run from the menu";
+                // newrun SILENT [NECROBINDER ...]: throwaway unsaved run; several characters = local "fake co-op"
+                // (all players on this machine), which is how per-player credit is tested without a second PC.
+                var ids = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (ids.Length == 0) return "newrun <CHARACTER> [CHARACTER...]";
+                var unlock = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress();
+                var players = new System.Collections.Generic.List<MegaCrit.Sts2.Core.Entities.Players.Player>();
+                ulong net = 1;
+                foreach (var id in ids)
+                {
+                    var ch = ModelDb.AllCharacters.First(c => c.Id.Entry.Equals(id, StringComparison.OrdinalIgnoreCase));
+                    players.Add(MegaCrit.Sts2.Core.Entities.Players.Player.CreateForNewRun(ch, unlock, net++));
+                }
+                var acts = ActModel.GetDefaultList().Select(a => a.ToMutable()).ToList();
+                var state = RunState.CreateForNewRun(players, acts, Array.Empty<ModifierModel>(), MegaCrit.Sts2.Core.Runs.GameMode.Standard, false, 0, "METERTEST");
+                RunManager.Instance.SetUpNewSingleplayer(state, false, null);
+                var start = typeof(NGame).GetMethod("StartRun", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                MegaCrit.Sts2.Core.Helpers.TaskHelper.RunSafely((System.Threading.Tasks.Task)start.Invoke(NGame.Instance, new object[] { state })!);
+                return $"starting run with {players.Count} player(s)";
+            }
+            case "apply":
+            {
+                // apply <POWER_ID> <amount> <enemy index> <player index | -1>: power applied BY that player
+                var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var pw = ModelDb.All.OfType<PowerModel>().First(x => x.Id.Entry.Equals(a[0], StringComparison.OrdinalIgnoreCase));
+                var en = SafeCombatState()!.Enemies[int.Parse(a[2])];
+                int pi = int.Parse(a[3]);
+                MegaCrit.Sts2.Core.Helpers.TaskHelper.RunSafely(PowerCmd.Apply(new MegaCrit.Sts2.Core.GameActions.Multiplayer.BlockingPlayerChoiceContext(),
+                    pw.ToMutable(), en, int.Parse(a[1]), pi < 0 ? null : _players[pi].Creature, null));
+                return "applied";
+            }
+            case "buff":
+            {
+                // buff <POWER_ID> <amount> <player index>: a power ON that player (Accelerant, Haunt, ...)
+                var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var pw = ModelDb.All.OfType<PowerModel>().First(x => x.Id.Entry.Equals(a[0], StringComparison.OrdinalIgnoreCase));
+                var c = _players[int.Parse(a[2])].Creature;
+                MegaCrit.Sts2.Core.Helpers.TaskHelper.RunSafely(PowerCmd.Apply(new MegaCrit.Sts2.Core.GameActions.Multiplayer.BlockingPlayerChoiceContext(),
+                    pw.ToMutable(), c, int.Parse(a[1]), c, null));
+                return "buffed";
+            }
+            case "hit":
+            {
+                // hit <amount> <enemy index> <player index>: a plain attack by that player
+                var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                MegaCrit.Sts2.Core.Helpers.TaskHelper.RunSafely(CreatureCmd.Damage(new MegaCrit.Sts2.Core.GameActions.Multiplayer.BlockingPlayerChoiceContext(),
+                    SafeCombatState()!.Enemies[int.Parse(a[1])], int.Parse(a[0]), MegaCrit.Sts2.Core.ValueProps.ValueProp.Move, _players[int.Parse(a[2])].Creature, null, null));
+                return "hit";
+            }
+            case "hp":
+            {
+                // hp <enemy index> <hp> [block]: set an enemy up before the damage starts (not counted as damage)
+                var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var en = SafeCombatState()!.Enemies[int.Parse(a[0])];
+                _truthPause = true;
+                try
+                {
+                    en.SetMaxHpInternal(int.Parse(a[1])); en.SetCurrentHpInternal(int.Parse(a[1]));
+                    if (a.Length > 2) en.GainBlockInternal(int.Parse(a[2]));
+                }
+                finally { _truthPause = false; }
+                return $"{en.CurrentHp}/{en.MaxHp} block {en.Block}";
+            }
+            case "fps":
+                Engine.MaxFps = int.Parse(arg);
+                try { DisplayServer.WindowSetVsyncMode(DisplayServer.VSyncMode.Disabled); } catch { }
+                return $"max fps {Engine.MaxFps}";
+            case "highfps":
+                // Make the frame counter run as fast as on a 300+ fps screen: highfps <extra frames per frame>
+                _extraFrames = int.Parse(arg);
+                if (!_extraHooked) { _extraHooked = true; ((SceneTree)Engine.GetMainLoop()).ProcessFrame += () => _frame += _extraFrames; }
+                return $"+{_extraFrames} per frame";
+            case "soul":
+            {
+                // soul <player index>: that player's Haunt goes off as if they had played a Soul
+                var pl = _players[int.Parse(arg)];
+                var card = SafeCombatState()!.CreateCard<MegaCrit.Sts2.Core.Models.Cards.Soul>(pl);
+                var play = (MegaCrit.Sts2.Core.Entities.Cards.CardPlay)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(MegaCrit.Sts2.Core.Entities.Cards.CardPlay));
+                typeof(MegaCrit.Sts2.Core.Entities.Cards.CardPlay).GetProperty("Card")!.SetValue(play, card);
+                var haunt = pl.Creature.Powers.First(x => x.GetType().Name == "HauntPower");
+                MegaCrit.Sts2.Core.Helpers.TaskHelper.RunSafely(haunt.AfterCardPlayed(new MegaCrit.Sts2.Core.GameActions.Multiplayer.BlockingPlayerChoiceContext(), play));
+                return "soul";
+            }
+            case "truth":
+            {
+                // The game's own numbers, independent of the meter: HP every enemy lost + damage its block took.
+                // "truth reset" starts watching the current fight.
+                var cs = SafeCombatState();
+                if (arg == "reset")
+                {
+                    _truthHp = 0; _truthLog.Clear();
+                    foreach (var e in cs!.Enemies)
+                    {
+                        var en = e;
+                        en.CurrentHpChanged += (o, n) => { if (!_truthPause && n < o) { _truthHp += o - n; _truthLog.Add($"r{SafeCombatState()?.RoundNumber}:{o}->{n}"); } };
+                    }
+                    return "watching " + cs.Enemies.Count;
+                }
+                long blocked = 0;
+                try
+                {
+                    foreach (var h in MegaCrit.Sts2.Core.Combat.CombatManager.Instance.History.Entries)
+                        if (h is MegaCrit.Sts2.Core.Combat.History.Entries.DamageReceivedEntry d && !d.Receiver.IsPlayer) blocked += d.Result.BlockedDamage;
+                }
+                catch { }
+                return $"truth hp={_truthHp} blocked={blocked} fps={Engine.GetFramesPerSecond()} side={cs?.CurrentSide} round={cs?.RoundNumber} log=[{string.Join(" ", _truthLog)}]";
+            }
+            case "log":
+                return string.Join("\n", _tracker.SourceSnapshot().Log.Select(l => $"r{l.Round} {l.Text}"));
+            case "rows":
+            {
+                // What the meter would show right now, as text: rows <mode> [run]
+                var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var md = Enum.Parse<MeterMode>(a[0], true);
+                bool run = a.Length > 1 && a[1] == "run" && _run.HasData();
+                var inp = new MeterInput { Snap = run ? (SafeIsInCombat() ? _run.RunWithLive(_tracker.SourceSnapshot()) : _run.RunSourceSnapshot()) : _tracker.SourceSnapshot(),
+                                           Hud = SafeIsInCombat() ? _hud : null, InCombat = SafeIsInCombat(), RunSegment = run, Palette = Palette };
+                var rows = MeterRows.Build(md, inp, out string strip);
+                return $"[{MeterRows.ModeName(md)}] {strip}\n" + string.Join("\n", rows.Select(r => $"   {(r.Sub ? "   " : "")}{r.Name} | {r.Right} | bar={r.Value:0.##}"));
             }
             case "con":
             {
@@ -77,7 +199,7 @@ public static partial class DamageChartsMod
                 var rs = SafeRunState();
                 var me = rs != null ? LocalContext.GetMe(rs) : null;
                 if (me == null) return "no local player";
-                PlayerCmd.EndTurn(me, false);
+                foreach (var pl in rs!.Players) if (!pl.Creature.IsDead) PlayerCmd.EndTurn(pl, false);
                 return "turn ended";
             }
             case "mode":
